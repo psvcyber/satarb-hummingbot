@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import unittest
+from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -277,3 +279,21 @@ class Workflow(unittest.TestCase):
             self.assertEqual(report.run_once(self.config), self.result)
         self.assertEqual(int(self.auth["validBefore"]), 1800000120)
         self.assertEqual(self.signs, 1)
+
+    def test_owner_powershell_402(self):
+        """Reconstruct the omitted header value from the captured unsigned body."""
+        path = Path(__file__).parent / "fixtures" / "satarb-402-2026-12-13.json"
+        challenge = json.loads(path.read_text(encoding="utf-8"))
+        headers = Message()
+        headers["Payment-Required"] = pay.encode(challenge)
+        item = pay.parse_challenge(headers, PAYEE)
+        self.assertEqual(item, challenge["accepts"][0])
+        self.offer = item
+        with patch("time.time", return_value=1800000000):
+            encoded, nonce = pay.signature(headers, item, PAYER, PAYEE.lower())
+        payload = pay.decode({"sig": encoded}, "sig")
+        self.assertEqual(payload["resource"], challenge["resource"])
+        self.assertEqual(payload["accepted"], item)
+        self.assertEqual(payload["payload"]["authorization"]["nonce"], nonce)
+        self.assertEqual(int(self.auth["validBefore"]), 1800000120)
+        report.post.assert_not_called()

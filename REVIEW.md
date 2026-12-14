@@ -16,12 +16,12 @@ Original issues included unpinned recipients, non-exact prices, independent retr
 
 The owner supplied SATARB x402-discovery-r2 from a browser. We removed duplicated Markdown link formatting around the endpoint and USD Coin name. The discovery terms match the pinned merchant, Base chain 8453, USDC contract, exact 20000 atomic units, 120-second timeout and USD Coin domain version 2. Discovery reports settlementVerified=false. Service availability flags provide no proof of payment.
 
-The 26 offline tests include test_owner_discovery_r2, which embeds the supplied terms in a simulated 402 response and checks the official SDK payload and expiry. Hummingbot 20261118 ran a V2 lifecycle with a temporary SQLite recorder. Wallet approvals, signer recovery, receipts and reports were simulated. No live challenge or customer transaction was observed.
+The 27 offline tests include test_owner_discovery_r2, which embeds the supplied terms in a simulated 402 response and checks the official SDK payload and expiry. Hummingbot 20261118 ran a V2 lifecycle with a temporary SQLite recorder. Wallet approvals, signer recovery, receipts and reports were simulated. On December 13, 2026 the owner observed HTTP 402 and PAYMENT-REQUIRED in PowerShell. test_owner_powershell_402 replays the supplied JSON with a reconstructed header. See SUBMISSION.md for provenance. No customer transaction was observed.
 
 ## Release and Hummingbot submission
 
 1. Obtain owner approval for the client-only license before distributing source.
-2. Before commercial activation, validate a real 402 envelope, installed wallet and CLI flow. Independently reconcile an authorized customer settlement on Base with its delivered report and receipt before claiming paid success. Verify unsigned replay before promising automatic recovery. The review build blocks signing through the strategy and rejects signed HTTP submissions.
+2. Before commercial activation, validate the installed wallet and CLI flow. Independently reconcile an authorized customer settlement on Base with its delivered report and receipt before claiming paid success. Verify unsigned replay before promising automatic recovery. The review build blocks signing through the strategy and rejects signed HTTP submissions.
 3. Follow [upstream contribution guidelines](https://github.com/hummingbot/hummingbot/blob/development/CONTRIBUTING.md). Rebase a fork branch on development, port modules under scripts and tests under test/scripts, preserve package initializers, run upstream style and test checks, and include config documentation and evidence. Submit as a reporting script with commercial dependency disclosed, allow maintainer edits and request QA. No exchange connector or official endorsement is claimed.
 
 ## Commercial measurement
