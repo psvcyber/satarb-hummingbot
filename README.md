@@ -1,5 +1,6 @@
-# SATARB for Hummingbot — integration candidate
-Unofficial, read-only V2 script for Base token arbitrage reports. No order placement, wallet keys, self-funded payments, recurring charges or automatic retries. This is a development candidate, not an official Hummingbot integration or a tested live payment client.
+# SATARB for Hummingbot
+
+Unofficial V2 report client for Base. Customer approval is required for each 0.02 USDC report. Spending defaults off. No trades are executed. A report cannot guarantee executable quotes or profit.
 
 ## Direct API pilot — customer-funded
 
@@ -11,8 +12,49 @@ SATARB advertises same-block, two-pool arbitrage estimates on Base for **0.02 US
 
 An unsigned HTTP 402 challenge was observed on December 13, 2026. Live settlement and successful delivery are not yet verified. Independent prospective customers may opt into a single paid pilot using their own compatible wallet and explicit approval. Do not retry payment after an uncertain outcome. Reports are estimates, not trade instructions or guaranteed profit. Please use repository issues for integration feedback, with no keys, signatures or private customer data.
 
-Copy `scripts/satarb_report.py` into the scripts folder of an existing Hummingbot installation. Use the V2 script configuration workflow to configure token address, start USDC and assumed execution cost (excluding report fee). Set `request_challenge: true` only for an intentional unsigned challenge check. The script runs once per launch. The default makes no request. Existing Hummingbot installation is required; see https://hummingbot.org/strategies/scripts/.
 
-Commercial endpoint: POST https://satarb.globalbtc.workers.dev/v1/report. Existing documented price: 0.02 USDC on Base (x402 v2). The request fields token, usdcAmount and executionCostUsdc use Base token address and six-decimal atomic USDC strings. Payment options must be verified with current terms and a customer-authorized x402 wallet/client; this script does not sign or transfer funds. The `send_report` function accepts a previously authorized payment signature for the identical request, but is not wired to an automated signer. Preserve the original request and idempotency key for an authorized retry; do not pay again after uncertain settlement. Do not use unsigned challenges as evidence of demand. Reports are assumptions-based and not guarantees of executable or profitable trades. Do not use this as an execution gate without checking quote freshness, matching routes, costs and order size. 
+## Review locally
 
-Run offline checks: `python -m unittest -v test_satarb`. Tests use synthetic data; no network access. Live Hummingbot runtime, service response schema and actual settlement remain unverified. Before commercial distribution complete those checks with customer-funded, explicitly approved payments only. No upstream submission has been made.
+Use Python 3.12 and Node.js 20+ (browser-provider test only). From the checkout root in a fresh virtual environment run
+
+```sh
+python -m pip install -r requirements-review.txt
+python -B -m unittest discover -v
+```
+
+Tests run offline after installation. They use Hummingbot's V2 base, SQLite recorder and lifecycle, the official x402 Python SDK and synthetic service, wallet and chain data. No account, key or customer funds are needed.
+
+For an existing compatible Hummingbot source installation, install `x402[evm]==2.31.0` into its isolated Python environment. Set HUMMINGBOT_HOME to its root. Preserve package initializers and check for older files before copying.
+
+```sh
+test -d "${HUMMINGBOT_HOME:?}/scripts" &&
+  cp -n scripts/satarb_report.py scripts/satarb_payment.py scripts/satarb_wallet.py "$HUMMINGBOT_HOME/scripts/"
+```
+
+Use the [V2 script workflow](https://hummingbot.org/strategies/scripts/) with satarb_report. Leave connectors and controllers empty, authorize_payment false and lifetime_limit_atomic zero. No request runs by default. The interactive CLI installation has not been exercised.
+
+## Customer-authorized pilot
+
+Only independent customers may opt in. For one report set customer_address to your own Base EOA, order_id to a fresh opaque identifier (8–80 letters, digits, hyphens or underscores), lifetime_limit_atomic to 20000 for a fresh ledger, and authorize_payment to true. Check token, amount_usdc and execution_cost_usdc before launch. Verify the wallet prompt for the pinned recipient and 0.02 USDC. Reject unexpected prompts. Never share keys or signatures. A wallet signature authorizes a transfer even if the report fails. There is no recurring approval. Return authorize_payment to false after use.
+
+Base finality usually follows report generation. Reconcile the original order after finality using the instructions below. A pending report is not a verified delivery. Do not use stale estimates to trade. [Pilot feedback](https://github.com/psvcyber/satarb-hummingbot/issues/2) is voluntary.
+
+## Desktop wallet
+
+The desktop flow uses a one-time loopback page in the user's default browser and an injected EIP-1193 wallet such as MetaMask. No customer-written bridge or private key import is required. It targets externally owned accounts with eth_signTypedData_v4 on Base. The browser must run on the same desktop as Hummingbot. Headless containers and smart contract wallets are outside this candidate. The SDK builds one exact EIP-3009 authorization. The customer must review each payment. Account recovery checks the signature before submission. Browser behavior has been simulated only.
+
+The owner supplied the Base address `0xE103509C233C7304d4f67Cf92Fa1c37754A7368c`. The client pins this address independently of the challenge. Its checksum passes. The lowercase payTo in the owner-supplied x402-discovery-r2 metadata matches this pin. The advertised timeout is 120 seconds. Discovery reports settlementVerified=false.
+
+The request uses token, usdcAmount and executionCostUsdc in six-decimal atomic units for USDC. The client expects x402 v2, eip155:8453, native Base USDC, 20000 atomic units, USD Coin domain version 2 and a 1–300 second timeout. Unsupported extensions fail closed. Synthetic responses use a nonempty report object and receipt with success, network, transaction, payer and amount. The receipt amount is assumed to be atomic. Confirm these assumptions against production before release.
+
+## Recovery without a second payment
+
+Keep a persistent, private home directory. ~/.satarb/orders.sqlite stores plaintext requests, addresses, order IDs, nonces, transactions and reports. Protect it from disclosure, rollback and deletion. No signature is saved. Each unique order reserves 20000 atomic units against the per-payer lifetime limit even on failure. Different IDs or independent ledgers defeat local duplicate protection.
+
+From the same home, call `scripts.satarb_payment.reconcile(order_id)` to recheck finalized Base USDC events through mainnet.base.org. If the entire response was lost, supply the customer's public transaction hash with `transaction=...`. The receipt must match the recorded nonce, payer, recipient and amount. When the report is missing, `recover=True` permits one unsigned POST of the saved body and original idempotency key. Only matching settlement evidence and a valid report are accepted. Server replay support is unverified. If it returns another challenge or no report, retain the order and contact merchant support. Never generate a replacement payment.
+
+See [review evidence and licensing](REVIEW.md).
+
+## License
+
+[Apache 2.0](LICENSE) applies to the client modules, tests and client documentation. SATARB backend code, hosted service, commercial reports and data rights are excluded.
