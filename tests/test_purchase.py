@@ -1,0 +1,175 @@
+import json
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from scripts import satarb_payment as pay
+from scripts import satarb_report as report
+from tests.test_satarb import PAYEE
+
+PAYER = "0x" + "1" * 40
+TX = "0x" + "3" * 64
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.enter_patch(patch.dict(os.environ, HOME=home.name))
+        self.enter_patch(patch.object(pay, "rpc", side_effect=self.wallet))
+        self.enter_patch(patch.object(report, "post", side_effect=self.server))
+        self.config = SimpleNamespace(
+            authorize_payment=True,
+            token=PAYER,
+            amount_usdc=100,
+            execution_cost_usdc="0.1",
+            customer_address=PAYER,
+            recipient=PAYEE,
+            order_id="customer-01",
+            lifetime_limit_atomic=40000,
+        )
+        self.offer = {
+            "scheme": "exact",
+            "network": pay.NETWORK,
+            "asset": pay.USDC,
+            "amount": "20000",
+            "payTo": PAYEE,
+            "maxTimeoutSeconds": 60,
+            "extra": {"name": "USD Coin", "version": "2"},
+        }
+        self.settlement = {
+            "success": True,
+            "network": pay.NETWORK,
+            "payer": PAYER,
+            "transaction": TX,
+        }
+        self.calls = []
+        self.signs = 0
+        self.final = "0xa"
+        self.amount = 20000
+        self.status = "0x1"
+        self.bad_nonce = False
+
+    def enter_patch(self, p):
+        p.start()
+        self.addCleanup(p.stop)
+
+    def server(self, body, key, sig):
+        self.calls.append((body, key))
+        if not sig:
+            return (
+                402,
+                {
+                    "PAYMENT-REQUIRED": pay.encode(
+                        {
+                            "x402Version": 2,
+                            "resource": {"url": pay.URL},
+                            "accepts": [self.offer],
+                        }
+                    )
+                },
+                None,
+            )
+        signed = pay.decode({"sig": sig}, "sig")
+        self.assertEqual(signed["accepted"], self.offer)
+        self.assertEqual(signed["payload"]["authorization"], self.auth)
+        self.assertEqual(self.calls[0], self.calls[1])
+        return (
+            200,
+            {"PAYMENT-RESPONSE": pay.encode(self.settlement)},
+            {"synthetic": True},
+        )
+
+    def wallet(self, method, params):
+        if method == "eth_chainId":
+            return "0x2105"
+        if method == "eth_signTypedData_v4":
+            self.signs += 1
+            typed = json.loads(params[1])
+            self.assertEqual(typed["domain"]["verifyingContract"], pay.USDC)
+            self.assertEqual(typed["domain"]["chainId"], 8453)
+            self.auth = typed["message"]
+            self.assertEqual(
+                (self.auth["from"], self.auth["to"], self.auth["value"]),
+                (PAYER, PAYEE, "20000"),
+            )
+            return "0x" + "ab" * 65
+        if method == "eth_getBlockByNumber":
+            return {"number": self.final, "hash": TX}
+        self.assertEqual(method, "eth_getTransactionReceipt")
+        sender = "0x" + PAYER[2:].zfill(64)
+        return {
+            "transactionHash": TX,
+            "status": self.status,
+            "blockNumber": "0xa",
+            "blockHash": TX,
+            "logs": [
+                {
+                    "address": pay.USDC,
+                    "topics": [
+                        pay.USED,
+                        sender,
+                        TX if self.bad_nonce else self.auth["nonce"],
+                    ],
+                },
+                {
+                    "address": pay.USDC,
+                    "topics": [pay.TRANSFER, sender, "0x" + PAYEE[2:].zfill(64)],
+                    "data": hex(self.amount),
+                },
+            ],
+        }
+
+    def test_success_and_duplicate(self):
+        self.assertEqual(report.run_once(self.config), {"synthetic": True})
+        with self.assertRaises(pay.sqlite3.IntegrityError):
+            report.run_once(self.config)
+        self.assertEqual(self.signs, 1)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_disabled(self):
+        self.config.authorize_payment = False
+        self.assertIsNone(report.run_once(self.config))
+        self.assertFalse(self.calls)
+
+    def test_wrong_recipient(self):
+        self.offer["payTo"] = PAYER
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.assertEqual(self.signs, 0)
+
+    def test_budget_after_uncertain_response(self):
+        self.config.lifetime_limit_atomic = 20000
+        self.settlement["success"] = False
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.config.order_id = "customer-02"
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.assertEqual(self.signs, 1)
+
+    def test_pending(self):
+        self.final = "0x9"
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.final = "0xb"
+        self.assertEqual(pay.reconcile(self.config.order_id), {"synthetic": True})
+        self.assertEqual(self.signs, 1)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_bad_nonce(self):
+        self.bad_nonce = True
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+
+    def test_failed_receipt(self):
+        self.status = "0x0"
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+
+    def test_bad_transfer(self):
+        self.amount = 19999
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
