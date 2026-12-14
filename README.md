@@ -1,6 +1,16 @@
 # SATARB for Hummingbot
 
 Unofficial V2 report client for Base. The review build blocks wallet approval from the strategy and rejects signed HTTP submissions. It never trades. Each report would cost 0.02 USDC. A report cannot guarantee executable quotes or profit.
+## Direct API pilot — customer-funded
+
+SATARB advertises same-block, two-pool arbitrage estimates on Base for **0.02 USDC per report**, using x402 v2 exact. Existing compatible x402 clients can call the API directly; the Hummingbot review adapter is not required.
+
+- Paid route: POST https://satarb.globalbtc.workers.dev/v1/report
+- Public payment metadata: https://satarb.globalbtc.workers.dev/v1/payment-info
+- Example request: `{"token":"0x4200000000000000000000000000000000000006","usdcAmount":"100000000","executionCostUsdc":"100000"}`
+
+An unsigned HTTP 402 challenge was observed on December 13, 2026. Live settlement and successful delivery are not yet verified. Independent prospective customers may opt into a single paid pilot using their own compatible wallet and explicit approval. Do not retry payment after an uncertain outcome. Reports are estimates, not trade instructions or guaranteed profit. Please use repository issues for integration feedback, with no keys, signatures or private customer data.
+
 
 ## Review locally
 
