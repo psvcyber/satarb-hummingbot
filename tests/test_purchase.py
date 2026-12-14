@@ -108,7 +108,7 @@ class Workflow(unittest.TestCase):
             self.auth = typed["message"]
             self.assertEqual(
                 (self.auth["from"], self.auth["to"], self.auth["value"]),
-                (PAYER, PAYEE, "20000"),
+                (PAYER, self.offer["payTo"], "20000"),
             )
             return "0x" + "ab" * 65
         if method == "eth_getBlockByNumber":
@@ -259,3 +259,21 @@ class Workflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.run_once(self.config)
         self.assertFalse(self.calls)
+
+    def test_owner_discovery_r2(self):
+        """Owner's discovery terms inside a simulated x402 v2 response."""
+        self.assertEqual(pay.URL, "https://satarb.globalbtc.workers.dev/v1/report")
+        self.offer = {
+            "scheme": "exact",
+            "network": "eip155:8453",
+            "amount": "20000",
+            "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+            "payTo": "0xe103509c233c7304d4f67cf92fa1c37754a7368c",
+            "maxTimeoutSeconds": 120,
+            "extra": {"name": "USD Coin", "version": "2"},
+        }
+        self.assertEqual(self.offer["payTo"], PAYEE.lower())
+        with patch("time.time", return_value=1800000000):
+            self.assertEqual(report.run_once(self.config), self.result)
+        self.assertEqual(int(self.auth["validBefore"]), 1800000120)
+        self.assertEqual(self.signs, 1)

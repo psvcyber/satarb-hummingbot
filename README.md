@@ -26,7 +26,7 @@ Use the [V2 script workflow](https://hummingbot.org/strategies/scripts/) with sa
 
 The proposed desktop flow uses a one-time loopback page in the user's default browser and an injected EIP-1193 wallet such as MetaMask. No customer-written bridge or private key import is required. It targets externally owned accounts with eth_signTypedData_v4 on Base. The browser must run on the same desktop as Hummingbot. Headless containers and smart contract wallets are outside this candidate. The SDK builds one exact EIP-3009 authorization. The customer would review each payment. Account recovery checks the signature before submission. Browser behavior has been simulated only.
 
-The owner supplied the Base address `0xE103509C233C7304d4f67Cf92Fa1c37754A7368c`. The client pins this address independently of the challenge. Its checksum passes. Merchant control and live payTo remain unverified.
+The owner supplied the Base address `0xE103509C233C7304d4f67Cf92Fa1c37754A7368c`. The client pins this address independently of the challenge. Its checksum passes. The lowercase payTo in the owner-supplied x402-discovery-r2 metadata matches this pin. The advertised timeout is 120 seconds. Discovery reports settlementVerified=false.
 
 The request uses token, usdcAmount and executionCostUsdc in six-decimal atomic units for USDC. The client expects x402 v2, eip155:8453, native Base USDC, 20000 atomic units, USD Coin domain version 2 and a 1–300 second timeout. Unsupported extensions fail closed. Synthetic responses use a nonempty report object and receipt with success, network, transaction, payer and amount. The receipt amount is assumed to be atomic. Confirm these assumptions against production before release.
 
