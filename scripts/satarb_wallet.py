@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """One-use local EIP-1193 approval page. No remote scripts or stored credentials."""
 
 import json

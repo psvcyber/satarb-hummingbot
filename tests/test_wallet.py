@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 import subprocess
 import unittest
+from unittest.mock import MagicMock, patch
 
 from eth_utils import to_checksum_address
 
@@ -9,12 +11,29 @@ from scripts.satarb_wallet import PAGE
 
 
 class Wallet(unittest.TestCase):
-    def test_review_locks(self):
+    def test_default_no_request(self):
         self.assertEqual(to_checksum_address(MERCHANT), MERCHANT)
-        with self.assertRaises(RuntimeError):
-            run_once(SATARBReportConfig(authorize_payment=True))
-        with self.assertRaises(RuntimeError):
-            post(b"{}", "unsigned-test", "synthetic")
+        with patch("scripts.satarb_report.purchase") as purchase:
+            self.assertIsNone(run_once(SATARBReportConfig()))
+            purchase.assert_not_called()
+
+    def test_payment_transport(self):
+        response = MagicMock()
+        response.getcode.return_value = 402
+        with patch("scripts.satarb_report.urllib.request.build_opener") as build:
+            opener = build.return_value
+            opener.open.return_value = response
+            post(b"{}", "customer-01", None)
+            post(b"{}", "customer-01", "synthetic")
+            first, second = [call.args[0] for call in opener.open.call_args_list]
+            self.assertEqual(
+                first.full_url, "https://satarb.globalbtc.workers.dev/v1/report"
+            )
+            self.assertEqual(first.full_url, second.full_url)
+            self.assertEqual(first.data, second.data)
+            self.assertIsNone(first.get_header("Payment-signature"))
+            self.assertEqual(second.get_header("Payment-signature"), "synthetic")
+            self.assertEqual(second.get_header("Idempotency-key"), "customer-01")
 
     def test_browser_provider(self):
         js = PAGE[

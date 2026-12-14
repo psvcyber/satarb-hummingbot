@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Optional Hummingbot V2 SATARB report requester. One customer-authorized report per order."""
 
 import asyncio
@@ -46,7 +47,7 @@ def post(body, order, signature):
         "Idempotency-Key": order,
     }
     if signature:
-        raise RuntimeError("Review build cannot submit payments")
+        headers["PAYMENT-SIGNATURE"] = signature
     req = urllib.request.Request(URL, data=body, headers=headers, method="POST")
     try:
         response = urllib.request.build_opener(NoRedirect()).open(req, timeout=20)
@@ -63,14 +64,9 @@ def post(body, order, signature):
         return 200, response.headers, result
 
 
-REVIEW_SIMULATION = False
-
-
 def run_once(config):
-    if not config.authorize_payment:
+    if config.authorize_payment is not True:
         return None
-    if not REVIEW_SIMULATION:
-        raise RuntimeError("Wallet approval disabled in review build")
     body = request_body(config.token, config.amount_usdc, config.execution_cost_usdc)
     return purchase(
         post,

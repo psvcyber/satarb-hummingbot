@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 import json
 import os
 import tempfile
@@ -32,7 +33,6 @@ class Workflow(unittest.TestCase):
         self.enter_patch(patch.object(pay, "recovered", return_value=PAYER))
         self.enter_patch(patch.object(pay, "rpc", side_effect=self.wallet))
         self.enter_patch(patch.object(report, "post", side_effect=self.server))
-        self.enter_patch(patch.object(report, "REVIEW_SIMULATION", True))
         self.config = SimpleNamespace(
             authorize_payment=True,
             token=PAYER,
@@ -297,3 +297,24 @@ class Workflow(unittest.TestCase):
         self.assertEqual(payload["payload"]["authorization"]["nonce"], nonce)
         self.assertEqual(int(self.auth["validBefore"]), 1800000120)
         report.post.assert_not_called()
+
+    def test_decline_never_submits(self):
+        pay.approve.side_effect = PermissionError()
+        with self.assertRaises(PermissionError):
+            report.run_once(self.config)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIsNone(report.post.call_args.args[2])
+
+    def test_zero_limit(self):
+        self.config.lifetime_limit_atomic = 0
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        report.post.assert_not_called()
+        pay.approve.assert_not_called()
+
+    def test_no_free_report(self):
+        report.post.side_effect = None
+        report.post.return_value = (200, {}, self.result)
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        pay.approve.assert_not_called()

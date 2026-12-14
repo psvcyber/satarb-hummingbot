@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Customer wallet JSON-RPC via EIP-1193. No key material or transaction submission."""
 
 import base64
@@ -160,14 +161,12 @@ def signature(headers, item, payer, recipient):
     ]
 
 
-def verify(tx, payer, recipient, nonce):
+def transfer_height(tx, payer, recipient, nonce):
     require(re.fullmatch("0x[0-9a-fA-F]{64}", tx))
     require(rpc("eth_chainId", []) == "0x2105")
     receipt = rpc("eth_getTransactionReceipt", [tx])
     require(receipt and receipt["transactionHash"] == tx and receipt["status"] == "0x1")
     height = receipt["blockNumber"]
-    finalized = rpc("eth_getBlockByNumber", ["finalized", False])
-    require(int(height, 16) <= int(finalized["number"], 16))
     require(
         rpc("eth_getBlockByNumber", [height, False])["hash"] == receipt["blockHash"]
     )
@@ -185,6 +184,15 @@ def verify(tx, payer, recipient, nonce):
         and outgoing[0]["topics"] == [TRANSFER, sender, target]
         and int(outgoing[0]["data"], 16) == FEE
     )
+    return height
+
+
+def check_finality(height):
+    finalized = rpc("eth_getBlockByNumber", ["finalized", False])
+    if int(height, 16) > int(finalized["number"], 16):
+        raise ValueError(
+            "Pending Base finality. Reconcile this order later without signing again."
+        )
 
 
 def purchase(post, body, order, payer, recipient, limit):
@@ -228,12 +236,13 @@ def purchase(post, body, order, payer, recipient, limit):
         with db:
             db.execute("UPDATE orders SET tx=? WHERE id=?", (tx, order))
         require(status == 200 and valid_report(report, payer, tx))
+        height = transfer_height(tx, payer, recipient, nonce)
         with db:
             db.execute(
                 "UPDATE orders SET report=? WHERE id=?",
                 (json.dumps(report, allow_nan=False), order),
             )
-        verify(tx, payer, recipient, nonce)
+        check_finality(height)
         with db:
             db.execute(
                 "UPDATE orders SET verified=? WHERE id=?", (int(time.time()), order)
@@ -297,7 +306,7 @@ def reconcile(order, *, transaction=None, recover=False):
         )
         tx = tx or transaction
         require(tx)
-        verify(tx, payer, recipient, nonce)
+        check_finality(transfer_height(tx, payer, recipient, nonce))
         with db:
             db.execute(
                 "UPDATE orders SET verified=COALESCE(verified,?),tx=? WHERE id=?",
