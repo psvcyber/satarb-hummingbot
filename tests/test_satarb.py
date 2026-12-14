@@ -5,7 +5,7 @@ import unittest
 from scripts.satarb_payment import NETWORK, URL, USDC, parse_challenge
 from scripts.satarb_report import request_body
 
-PAYEE = "0x" + "2" * 40
+PAYEE = "0xE103509C233C7304d4f67Cf92Fa1c37754A7368c"
 
 
 class Tests(unittest.TestCase):

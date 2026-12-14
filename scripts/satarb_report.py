@@ -7,8 +7,9 @@ import re
 import urllib.error
 import urllib.request
 from decimal import Decimal
+from http.client import HTTPException
 
-from scripts.satarb_payment import URL, purchase
+from scripts.satarb_payment import MERCHANT, URL, purchase
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -45,7 +46,7 @@ def post(body, order, signature):
         "Idempotency-Key": order,
     }
     if signature:
-        headers["PAYMENT-SIGNATURE"] = signature
+        raise RuntimeError("Review build cannot submit payments")
     req = urllib.request.Request(URL, data=body, headers=headers, method="POST")
     try:
         response = urllib.request.build_opener(NoRedirect()).open(req, timeout=20)
@@ -54,15 +55,22 @@ def post(body, order, signature):
     with response:
         if response.getcode() != 200:
             return response.getcode(), response.headers, None
-        raw = response.read(2000001)
-        if len(raw) > 2000000:
-            raise ValueError("Oversized report")
-        return 200, response.headers, json.loads(raw)
+        try:
+            raw = response.read(2000001)
+            result = json.loads(raw) if len(raw) <= 2000000 else None
+        except (OSError, ValueError, HTTPException):
+            result = None
+        return 200, response.headers, result
+
+
+REVIEW_SIMULATION = False
 
 
 def run_once(config):
     if not config.authorize_payment:
         return None
+    if not REVIEW_SIMULATION:
+        raise RuntimeError("Wallet approval disabled in review build")
     body = request_body(config.token, config.amount_usdc, config.execution_cost_usdc)
     return purchase(
         post,
@@ -94,7 +102,7 @@ if StrategyV2Base is not None:
         execution_cost_usdc: Decimal = Decimal("0.10")
         authorize_payment: bool = False
         customer_address: str = ""
-        recipient: str = ""
+        recipient: str = MERCHANT
         lifetime_limit_atomic: int = 0
         order_id: str = ""
 

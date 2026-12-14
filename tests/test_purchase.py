@@ -18,8 +18,19 @@ class Workflow(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.enter_patch(patch.dict(os.environ, HOME=home.name))
+        self.enter_patch(
+            patch.object(
+                pay,
+                "approve",
+                side_effect=lambda typed: self.wallet(
+                    "eth_signTypedData_v4", [PAYER, json.dumps(typed)]
+                ),
+            )
+        )
+        self.enter_patch(patch.object(pay, "recovered", return_value=PAYER))
         self.enter_patch(patch.object(pay, "rpc", side_effect=self.wallet))
         self.enter_patch(patch.object(report, "post", side_effect=self.server))
+        self.enter_patch(patch.object(report, "REVIEW_SIMULATION", True))
         self.config = SimpleNamespace(
             authorize_payment=True,
             token=PAYER,
@@ -44,6 +55,10 @@ class Workflow(unittest.TestCase):
             "network": pay.NETWORK,
             "payer": PAYER,
             "transaction": TX,
+        }
+        self.result = {
+            "report": {"synthetic": True},
+            "receipt": dict(self.settlement, amount="20000"),
         }
         self.calls = []
         self.signs = 0
@@ -79,7 +94,7 @@ class Workflow(unittest.TestCase):
         return (
             200,
             {"PAYMENT-RESPONSE": pay.encode(self.settlement)},
-            {"synthetic": True},
+            self.result,
         )
 
     def wallet(self, method, params):
@@ -116,14 +131,18 @@ class Workflow(unittest.TestCase):
                 },
                 {
                     "address": pay.USDC,
-                    "topics": [pay.TRANSFER, sender, "0x" + PAYEE[2:].zfill(64)],
+                    "topics": [
+                        pay.TRANSFER,
+                        sender,
+                        "0x" + PAYEE[2:].lower().zfill(64),
+                    ],
                     "data": hex(self.amount),
                 },
             ],
         }
 
     def test_success_and_duplicate(self):
-        self.assertEqual(report.run_once(self.config), {"synthetic": True})
+        self.assertEqual(report.run_once(self.config), self.result)
         with self.assertRaises(pay.sqlite3.IntegrityError):
             report.run_once(self.config)
         self.assertEqual(self.signs, 1)
@@ -155,7 +174,7 @@ class Workflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.run_once(self.config)
         self.final = "0xb"
-        self.assertEqual(pay.reconcile(self.config.order_id), {"synthetic": True})
+        self.assertEqual(pay.reconcile(self.config.order_id), self.result)
         self.assertEqual(self.signs, 1)
         self.assertEqual(len(self.calls), 2)
 
@@ -173,3 +192,70 @@ class Workflow(unittest.TestCase):
         self.amount = 19999
         with self.assertRaises(ValueError):
             report.run_once(self.config)
+
+    def test_lost_response(self):
+        def lose(body, key, sig):
+            if sig:
+                raise TimeoutError
+            return self.server(body, key, sig)
+
+        report.post.side_effect = lose
+        with self.assertRaises(TimeoutError):
+            report.run_once(self.config)
+
+        def replay(body, key, sig):
+            self.assertIsNone(sig)
+            self.assertEqual((body, key), self.calls[0])
+            return 200, {"PAYMENT-RESPONSE": pay.encode(self.settlement)}, self.result
+
+        report.post.side_effect = replay
+        self.assertEqual(
+            pay.reconcile(self.config.order_id, transaction=TX, recover=True),
+            self.result,
+        )
+        self.assertEqual(self.signs, 1)
+
+    def test_missing_body(self):
+        def missing(body, key, sig):
+            status, headers, _ = self.server(body, key, sig)
+            return status, headers, None
+
+        report.post.side_effect = missing
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        with self.assertRaisesRegex(ValueError, "Settlement verified"):
+            pay.reconcile(self.config.order_id)
+        report.post.side_effect = self.server
+        with self.assertRaises(ValueError):
+            pay.reconcile(self.config.order_id, recover=True)
+        self.assertEqual(self.signs, 1)
+
+    def test_wrong_signer(self):
+        pay.recovered.return_value = PAYEE
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_receipt_mismatch(self):
+        self.result["receipt"]["amount"] = "20001"
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+
+    def test_wrong_transaction(self):
+        self.result["receipt"]["transaction"] = "0x" + "f" * 64
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+
+    def test_body_only_receipt(self):
+        def body_only(body, key, sig):
+            status, headers, result = self.server(body, key, sig)
+            return status, {} if sig else headers, result
+
+        report.post.side_effect = body_only
+        self.assertEqual(report.run_once(self.config), self.result)
+
+    def test_untrusted_config(self):
+        self.config.recipient = self.offer["payTo"] = "0x" + "4" * 40
+        with self.assertRaises(ValueError):
+            report.run_once(self.config)
+        self.assertFalse(self.calls)

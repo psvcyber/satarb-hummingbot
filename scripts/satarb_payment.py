@@ -1,18 +1,30 @@
-"""Customer wallet JSON-RPC over local IPC. No key material or transaction submission."""
+"""Customer wallet JSON-RPC via EIP-1193. No key material or transaction submission."""
 
 import base64
 import json
-import os
 import re
-import secrets
-import socket
 import sqlite3
 import time
+from http.client import HTTPSConnection
 from pathlib import Path
+
+from eth_account import Account
+from eth_account.messages import encode_typed_data
+from x402.client import x402ClientSync
+from x402.http.utils import (
+    decode_payment_required_header,
+    decode_payment_response_header,
+    encode_payment_signature_header,
+)
+from x402.mechanisms.evm.exact.client import ExactEvmScheme
+from x402.schemas import PaymentRequirements
+
+from scripts.satarb_wallet import approve
 
 URL = "https://satarb.globalbtc.workers.dev/v1/report"
 NETWORK = "eip155:8453"
 USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+MERCHANT = "0xE103509C233C7304d4f67Cf92Fa1c37754A7368c"
 FEE = 20000
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 USED = "0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5"
@@ -39,6 +51,7 @@ def decode(headers, name):
 
 
 def parse_challenge(headers, recipient):
+    require(address(recipient) == MERCHANT.lower())
     data = decode(headers, "PAYMENT-REQUIRED")
     require(data.get("x402Version") == 2 and data["resource"]["url"] == URL)
     for item in data["accepts"]:
@@ -57,63 +70,94 @@ def parse_challenge(headers, recipient):
 
 
 def rpc(method, params):
-    path = os.environ["SATARB_WALLET_IPC"]
-    require(os.path.isabs(path))
-    req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(20)
-        client.connect(path)
-        client.sendall(json.dumps(req).encode() + b"\n")
-        with client.makefile("rb") as stream:
-            reply = json.loads(stream.readline(2000001))
-    require(reply.get("id") == 1 and "error" not in reply)
-    return reply["result"]
-
-
-def fields(**types):
-    return [{"name": k, "type": v} for k, v in types.items()]
-
-
-def signature(item, payer, nonce):
-    now = int(time.time())
-    auth = {
-        "from": payer,
-        "to": item["payTo"],
-        "value": str(FEE),
-        "validAfter": str(now - 10),
-        "validBefore": str(now + item["maxTimeoutSeconds"]),
-        "nonce": nonce,
-    }
-    typed = {
-        "types": {
-            "EIP712Domain": fields(
-                name="string",
-                version="string",
-                chainId="uint256",
-                verifyingContract="address",
-            ),
-            "TransferWithAuthorization": fields(
-                **{"from": "address", "to": "address"},
-                value="uint256",
-                validAfter="uint256",
-                validBefore="uint256",
-                nonce="bytes32",
-            ),
-        },
-        "primaryType": "TransferWithAuthorization",
-        "domain": dict(item["extra"], chainId=8453, verifyingContract=USDC),
-        "message": auth,
-    }
-    sig = rpc("eth_signTypedData_v4", [payer, json.dumps(typed)])
-    require(re.fullmatch("0x[0-9a-fA-F]{130}", sig))
-    return encode(
-        {
-            "x402Version": 2,
-            "resource": {"url": URL},
-            "accepted": item,
-            "payload": {"signature": sig, "authorization": auth},
-        }
+    """Only read public Base data. Never send signing requests to a node."""
+    require(
+        method in {"eth_chainId", "eth_getTransactionReceipt", "eth_getBlockByNumber"}
     )
+    conn = HTTPSConnection("mainnet.base.org", timeout=60)
+    try:
+        data = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        )
+        conn.request("POST", "/", data, {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        require(response.status == 200)
+        raw = response.read(2000001)
+        require(len(raw) <= 2000000)
+        reply = json.loads(raw)
+        require(reply.get("id") == 1 and "error" not in reply)
+        return reply["result"]
+    finally:
+        conn.close()
+
+
+def recovered(typed, sig):
+    return Account.recover_message(
+        encode_typed_data(full_message=typed), signature=sig
+    ).lower()
+
+
+class DesktopSigner:
+    """Translate the SDK signer protocol to wallet-standard EIP-712 JSON."""
+
+    def __init__(self, payer, recipient):
+        self.address = payer
+        self.recipient = recipient
+
+    def sign_typed_data(self, domain, types, primary_type, message):
+        require(
+            primary_type == "TransferWithAuthorization"
+            and domain.chain_id == 8453
+            and domain.verifying_contract.lower() == USDC
+            and domain.name == "USD Coin"
+            and domain.version == "2"
+            and message["from"] == self.address
+            and address(message["to"]) == self.recipient
+            and message["value"] == FEE
+        )
+        fields = {
+            name: [{"name": f.name, "type": f.type} for f in fields]
+            for name, fields in types.items()
+        }
+        fields["EIP712Domain"] = [
+            {"name": k, "type": v}
+            for k, v in [
+                ("name", "string"),
+                ("version", "string"),
+                ("chainId", "uint256"),
+                ("verifyingContract", "address"),
+            ]
+        ]
+        typed = {
+            "primaryType": primary_type,
+            "types": fields,
+            "domain": {
+                "name": domain.name,
+                "version": domain.version,
+                "chainId": 8453,
+                "verifyingContract": domain.verifying_contract,
+            },
+            "message": {
+                k: "0x" + v.hex() if isinstance(v, bytes) else str(v)
+                for k, v in message.items()
+            },
+        }
+        sig = approve(typed)
+        require(re.fullmatch("0x[0-9a-fA-F]{130}", sig))
+        require(recovered(typed, sig) == self.address)
+        return bytes.fromhex(sig[2:])
+
+
+def signature(headers, item, payer, recipient):
+    required = decode_payment_required_header(headers["PAYMENT-REQUIRED"])
+    required.accepts = [PaymentRequirements.model_validate(item)]
+    require(not required.extensions)
+    client = x402ClientSync()
+    client.register(NETWORK, ExactEvmScheme(DesktopSigner(payer, recipient)))
+    payload = client.create_payment_payload(required)
+    return encode_payment_signature_header(payload), payload.payload["authorization"][
+        "nonce"
+    ]
 
 
 def verify(tx, payer, recipient, nonce):
@@ -145,7 +189,11 @@ def verify(tx, payer, recipient, nonce):
 
 def purchase(post, body, order, payer, recipient, limit):
     payer, recipient = address(payer), address(recipient)
-    require(payer != recipient and re.fullmatch("[a-zA-Z0-9_-]{8,80}", order))
+    require(
+        recipient == MERCHANT.lower()
+        and payer != recipient
+        and re.fullmatch("[a-zA-Z0-9_-]{8,80}", order)
+    )
     require(type(limit) is int and limit >= FEE)
     directory = Path.home() / ".satarb"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -160,28 +208,30 @@ def purchase(post, body, order, payer, recipient, limit):
                 "SELECT COUNT(*) FROM orders WHERE payer=?", (payer,)
             ).fetchone()[0]
             require((count + 1) * FEE <= limit)
-            nonce = "0x" + secrets.token_hex(32)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,body BLOB)"
+            )
+            db.execute("INSERT INTO requests VALUES(?,?)", (order, body))
             db.execute(
                 "INSERT INTO orders VALUES(?,?,?,?,NULL,NULL,NULL)",
-                (order, payer, recipient, nonce),
+                (order, payer, recipient, None),
             )
         status, headers, _ = post(body, order, None)
         require(status == 402)
         item = parse_challenge(headers, recipient)
         require(rpc("eth_chainId", []) == "0x2105")
-        status, headers, report = post(body, order, signature(item, payer, nonce))
-        require(status == 200 and isinstance(report, dict) and report)
-        settlement = decode(headers, "PAYMENT-RESPONSE")
-        require(
-            settlement.get("success") is True
-            and settlement["network"] == NETWORK
-            and address(settlement["payer"]) == payer
-        )
-        tx = settlement["transaction"]
+        signed, nonce = signature(headers, item, payer, recipient)
+        with db:
+            db.execute("UPDATE orders SET nonce=? WHERE id=?", (nonce, order))
+        status, headers, report = post(body, order, signed)
+        tx = settled_tx(headers, report, payer)
+        with db:
+            db.execute("UPDATE orders SET tx=? WHERE id=?", (tx, order))
+        require(status == 200 and valid_report(report, payer, tx))
         with db:
             db.execute(
-                "UPDATE orders SET tx=?,report=? WHERE id=?",
-                (tx, json.dumps(report, allow_nan=False), order),
+                "UPDATE orders SET report=? WHERE id=?",
+                (json.dumps(report, allow_nan=False), order),
             )
         verify(tx, payer, recipient, nonce)
         with db:
@@ -193,20 +243,87 @@ def purchase(post, body, order, payer, recipient, limit):
         db.close()
 
 
-def reconcile(order):
+def check_receipt(receipt, payer):
+    require(
+        isinstance(receipt, dict)
+        and receipt.get("success") is True
+        and receipt.get("network") == NETWORK
+        and address(receipt.get("payer", "")) == payer
+        and re.fullmatch("0x[0-9a-fA-F]{64}", receipt.get("transaction", ""))
+    )
+    if "amount" in receipt:
+        require(str(receipt["amount"]) == str(FEE))
+    return receipt["transaction"]
+
+
+def settled_tx(headers, result, payer):
+    if "PAYMENT-RESPONSE" in headers:
+        decode_payment_response_header(headers["PAYMENT-RESPONSE"])
+        return check_receipt(decode(headers, "PAYMENT-RESPONSE"), payer)
+    require(isinstance(result, dict))
+    return check_receipt(result.get("receipt"), payer)
+
+
+def valid_report(result, payer, tx):
+    if (
+        not isinstance(result, dict)
+        or "error" in result
+        or result.get("success") is False
+    ):
+        return False
+    report = result.get("report")
+    receipt = result.get("receipt")
+    return (
+        isinstance(report, dict)
+        and bool(report)
+        and "error" not in report
+        and isinstance(receipt, dict)
+        and "amount" in receipt
+        and check_receipt(receipt, payer) == tx
+    )
+
+
+def reconcile(order, *, transaction=None, recover=False):
     """Read-only RPC recheck after finality. Never requests a new signature."""
     db = sqlite3.connect(Path.home() / ".satarb" / "orders.sqlite")
     try:
         payer, recipient, nonce, tx, report = db.execute(
             "SELECT payer,recipient,nonce,tx,report FROM orders WHERE id=?", (order,)
         ).fetchone()
+        require(
+            recipient == MERCHANT.lower()
+            and nonce
+            and (not transaction or not tx or transaction == tx)
+        )
+        tx = tx or transaction
         require(tx)
         verify(tx, payer, recipient, nonce)
         with db:
             db.execute(
-                "UPDATE orders SET verified=COALESCE(verified,?) WHERE id=?",
-                (int(time.time()), order),
+                "UPDATE orders SET verified=COALESCE(verified,?),tx=? WHERE id=?",
+                (int(time.time()), tx, order),
             )
-        return json.loads(report)
+        if report is None and recover:
+            from scripts.satarb_report import post
+
+            body = db.execute(
+                "SELECT body FROM requests WHERE id=?", (order,)
+            ).fetchone()[0]
+            status, headers, result = post(body, order, None)
+            require(
+                status == 200
+                and settled_tx(headers, result, payer) == tx
+                and valid_report(result, payer, tx)
+            )
+            report = json.dumps(result, allow_nan=False)
+            with db:
+                db.execute("UPDATE orders SET report=? WHERE id=?", (report, order))
+        if report is None:
+            raise ValueError(
+                "Settlement verified, report unavailable. Do not pay again."
+            )
+        result = json.loads(report)
+        require(valid_report(result, payer, tx))
+        return result
     finally:
         db.close()
