@@ -1,4 +1,70 @@
-# SATARB for Hummingbot — integration candidate
+# SAT Trading — SATARB + SATROUTE integration for trading agents
+
+Independent customer-side integration candidate for Base USDC/WETH analysis and swap quotation. **No changes to production Workers, no custody, no automatic orders.** Unofficial Hummingbot companion, not an upstream Hummingbot connector.
+
+| Service | Commercial terms |
+| --- | --- |
+| SATARB | 0.02 USDC per report, x402 v2 on Base |
+| SATROUTE SWAP | Free quotes; 0.05% integrator commission upon successful execution, plus separate 0x/network fees |
+
+## Quick start for agent developers
+
+Requires Node.js 20+ and npm. Windows PowerShell users can use `npm.cmd` instead of `npm`.
+
+```sh
+git clone https://github.com/psvcyber/satarb-hummingbot.git
+cd satarb-hummingbot
+npm init -y
+npm install @x402/core@2.34.0 @x402/evm@2.34.0
+node integrations/trading/sat-trading-bridge.mjs --self-test
+node integrations/trading/authorized-workflow.mjs --self-test
+node integrations/trading/authorized-workflow.mjs --check-sdk
+node integrations/trading/test-x402-offline.mjs
+```
+
+All tests above are offline; no real signature or payment is sent. Tested by the repository owner on Windows with Node 26.15.0 and SDK 2.34.0 on December 15, 2026. A separate live challenge test verified that declining authorization prevents payment. Live execution, external customer settlement and actual commission collection have not been established by these tests.
+
+### Customer-authorized purchase and quote comparison
+
+Import `analyzeOnce` in a customer-owned Node application, supply your own compatible x402 EVM signer and an approval callback. The default example below is cancellation-only:
+
+```js
+import { analyzeOnce } from './integrations/trading/authorized-workflow.mjs';
+
+const result = await analyzeOnce({
+  input: {
+    token: '0x4200000000000000000000000000000000000006',
+    usdcAmount: '100000000',
+    executionCostUsdc: '100000'
+  },
+  minimumNetUsdc: '100000',
+  signer: {
+    address: '0x0000000000000000000000000000000000000001',
+    signTypedData: async () => { throw Error('Signing prohibited in demo'); }
+  },
+  approve: async () => false
+});
+console.log(result.status);
+```
+
+Amounts are six-decimal atomic USDC integers. The example models 100 USDC, 0.10 USDC in supplied execution costs, and a 0.10 USDC minimum net threshold. For a real customer pilot, substitute a customer-controlled compatible signer and explicit purchase authorization. Never share private keys, and do not use the demo signer for a real purchase.
+
+The workflow requests a paid report once, preserves the report if the optional quote preview fails, and compares both SATROUTE swap directions only for eligible reports. The two quotes are indicative and not an atomic round trip. Report estimates and 0x routes can differ. No orders are created. If payment is uncertain, do not pay again; resolve the original purchase before continuing. Automated settlement reconciliation is not implemented.
+
+### Hummingbot pilot
+
+The existing V2 script below is an unsigned, opt-in request adapter. For payments and two-leg quote comparison, use the independent Node companion from the customer's own agent environment; it is not yet embedded in the Python Hummingbot strategy runtime. No modification to Hummingbot Gateway is required for this companion pilot.
+
+We welcome voluntary feedback from existing Base traders who already have an x402-compatible wallet. Use [repository issues](https://github.com/psvcyber/satarb-hummingbot/issues) for integration questions and reproducible, redacted results. Never post signatures, private keys, or private customer data. Please do not purchase a report solely to generate artificial traffic.
+
+Public endpoints:
+- SATARB: https://satarb.globalbtc.workers.dev/v1/payment-info
+- SATROUTE SWAP: https://satroute.globalbtc.workers.dev/swap
+- SATROUTE terms: https://satroute.globalbtc.workers.dev/v1/swap/info
+- Hummingbot script documentation: https://hummingbot.org/strategies/scripts/
+
+## Existing Hummingbot request adapter documentation
+
 Unofficial, read-only V2 script for Base token arbitrage reports. No order placement, wallet keys, self-funded payments, recurring charges or automatic retries. This is a development candidate, not an official Hummingbot integration or a tested live payment client.
 
 ## Direct API pilot — customer-funded
